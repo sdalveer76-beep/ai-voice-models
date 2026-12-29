@@ -1,0 +1,53 @@
+# AI voice models ki release banata hai (Smart Key Android app inhe ek baar download karti hai).
+# Chalane ke liye: Actions > "Build models release" > Run workflow (ya is file ko push karo).
+name: Build models release
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/release.yml"]
+permissions:
+  contents: write
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    env:
+      TAG: v1
+      GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download models
+        run: |
+          set -euo pipefail
+          GH=https://github.com/k2-fsa/sherpa-onnx/releases/download
+          HF=https://huggingface.co/udgamlabs/Shruti-ONNX/resolve/main
+          get() { curl -fL --retry 5 --retry-delay 5 --retry-all-errors -sS -o "$2" "$1"; }
+          mkdir -p out dl stt tts
+          # 1) VAD (awaaz kab shuru/khatam)
+          get "$GH/asr-models/silero_vad.onnx" out/silero_vad.onnx
+          # 2) STT: Shruti Moonshine Hindi (sunna)
+          for f in preprocess.onnx encode.onnx uncached_decode.onnx cached_decode.onnx tokens.txt; do get "$HF/hi/sherpa-onnx/$f" "stt/$f"; done
+          get "$HF/NOTICE" stt/NOTICE || true
+          (cd stt && zip -q -r -0 ../out/stt.zip .)
+          # 3) TTS: Kokoro int8 multi-lang (Hindi awaaz)
+          K=kokoro-int8-multi-lang-v1_0
+          get "$GH/tts-models/$K.tar.bz2" dl/kokoro.tar.bz2
+          tar xjf dl/kokoro.tar.bz2 -C dl
+          cp -r dl/$K/{model.int8.onnx,voices.bin,tokens.txt,espeak-ng-data,LICENSE} tts/
+          (cd tts && zip -q -r -1 ../out/tts.zip .)
+          # manifest: size + sha256 (App jaanch ke liye)
+          python3 - <<'PY'
+          import hashlib, json, os
+          m = {"version": 1, "files": {}}
+          for f in sorted(os.listdir("out")):
+              p = os.path.join("out", f)
+              h = hashlib.sha256(open(p, "rb").read()).hexdigest()
+              m["files"][f] = {"size": os.path.getsize(p), "sha256": h}
+          json.dump(m, open("out/manifest.json", "w"), indent=1)
+          print(json.dumps(m, indent=1))
+          PY
+          ls -l out
+      - name: Publish release
+        run: |
+          gh release delete "$TAG" -y --cleanup-tag || true
+          gh release create "$TAG" out/* --title "AI voice models v1" \
+            --notes "Offline AI ke models: silero_vad.onnx (VAD), stt.zip (Shruti Moonshine Hindi STT), tts.zip (Kokoro int8 multi-lang, Hindi voice). Smart Key App inhe ek baar download karti hai."
